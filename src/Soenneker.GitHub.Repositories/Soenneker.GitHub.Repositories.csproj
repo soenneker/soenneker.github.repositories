@@ -46,7 +46,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.GitHub.ClientUtil" Version="11.0.844" />
-        <PackageReference Include="Soenneker.Extensions.Object" Version="11.0.4489" />
+        <PackageReference Include="Soenneker.GitHub.ClientUtil" Version="11.0.847" />
+        <PackageReference Include="Soenneker.Extensions.Object" Version="11.0.4490" />
     </ItemGroup>
 </Project>
