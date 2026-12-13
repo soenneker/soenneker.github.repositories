@@ -59,7 +59,8 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
 
     public async ValueTask<FullRepository> Create(ReposCreateForAuthenticatedUserRequest request, CancellationToken cancellationToken = default)
     {
-        _logger.LogDebug("Sending user repository creation request for: {Repo}", request.Name);
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Sending user repository creation request for: {Repo}", request.Name);
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
         return await client.User.Repos.PostAsync(request, null, cancellationToken)
@@ -93,7 +94,8 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
 
     public async ValueTask<FullRepository> CreateForOrg(string org, ReposCreateInOrgRequest request, CancellationToken cancellationToken = default)
     {
-        _logger.LogDebug("Sending org repository creation request for: {Org}/{Repo}", org, request.Name);
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Sending org repository creation request for: {Org}/{Repo}", org, request.Name);
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
         return await client.Orgs[org]
