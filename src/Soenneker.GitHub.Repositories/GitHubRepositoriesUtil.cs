@@ -157,13 +157,13 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         bool useDateFilter = startAt != null || endAt != null;
 
         var done = false;
+        var endpoint = client.Users[owner].Repos;
 
         while (!cancellationToken.IsCancellationRequested && !done)
         {
             int localPage = page;
 
-            List<MinimalRepository>? repositories = await client.Users[owner]
-                                                                .Repos.GetAsync(requestConfiguration =>
+            List<MinimalRepository>? repositories = await endpoint.GetAsync(requestConfiguration =>
                                                                 {
                                                                     requestConfiguration.QueryParameters.Page = localPage;
                                                                     requestConfiguration.QueryParameters.PerPage = pageSize;
@@ -304,9 +304,8 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
                                                          .NoSync();
         response.EnsureSuccessStatusCode();
 
-        string json = await response.Content.ReadAsStringAsync(cancellationToken)
-                                            .NoSync();
-        using JsonDocument document = JsonDocument.Parse(json);
+        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).NoSync();
+        using JsonDocument document = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).NoSync();
 
         if (document.RootElement.TryGetProperty("errors", out JsonElement errors) && errors.GetArrayLength() > 0)
             throw new InvalidOperationException($"GitHub GraphQL request failed: {errors}");
