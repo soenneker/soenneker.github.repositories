@@ -36,7 +36,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         bool? allowMergeCommit = null, bool? allowRebaseMerge = null, bool? allowSquashMerge = null, bool? hasDiscussions = null, string? homepage = null,
         bool? hasWiki = null, bool? hasDownloads = null, bool? hasProjects = null, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Creating user repository: {Name}, Private: {IsPrivate}", name, isPrivate);
+        GitHubRepositoriesLog.Create(_logger, name, isPrivate, null);
 
         var requestBody = new ReposCreateForAuthenticatedUserRequest
         {
@@ -60,7 +60,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
     public async ValueTask<FullRepository> Create(ReposCreateForAuthenticatedUserRequest request, CancellationToken cancellationToken = default)
     {
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Sending user repository creation request for: {Repo}", request.Name);
+            GitHubRepositoriesLog.SendCreate(_logger, request.Name, null);
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
         return await client.User.Repos.PostAsync(request, null, cancellationToken)
@@ -71,7 +71,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         bool? allowAutoMerge = null, bool? allowMergeCommit = null, bool? allowRebaseMerge = null, bool? allowSquashMerge = null, string? homepage = null,
         bool? hasWiki = null, bool? hasDownloads = null, bool? hasProjects = null, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Creating org repository: {Org}/{Name}, Private: {IsPrivate}", org, name, isPrivate);
+        GitHubRepositoriesLog.CreateOrg(_logger, org, name, isPrivate, null);
 
         var requestBody = new ReposCreateInOrgRequest
         {
@@ -95,7 +95,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
     public async ValueTask<FullRepository> CreateForOrg(string org, ReposCreateInOrgRequest request, CancellationToken cancellationToken = default)
     {
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Sending org repository creation request for: {Org}/{Repo}", org, request.Name);
+            GitHubRepositoriesLog.SendCreateOrg(_logger, org, request.Name, null);
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
         return await client.Orgs[org]
@@ -108,7 +108,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         try
         {
             if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("Fetching repository: {Owner}/{Name}", owner, name);
+                GitHubRepositoriesLog.Get(_logger, owner, name, null);
             GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                                 .NoSync();
             return await client.Repos[owner][name]
@@ -118,7 +118,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         catch (BasicError ex) when (ex.ResponseStatusCode == 404)
         {
             if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("Repository not found: {Owner}/{Name}", owner, name);
+                GitHubRepositoriesLog.NotFound(_logger, owner, name, null);
             return null;
         }
     }
@@ -126,99 +126,53 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
     public async ValueTask<List<MinimalRepository>> GetAllForOwner(string owner, DateTimeOffset? startAt = null, DateTimeOffset? endAt = null,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Getting all repositories for owner: {Owner}, Start: {Start}, End: {End}", owner, startAt, endAt);
+        GitHubRepositoriesLog.List(_logger, owner, startAt, endAt, null);
 
-        var allRepositories = new List<MinimalRepository>();
-
-        await foreach (MinimalRepository repository in GetAllForOwnerIncrementally(owner, startAt, endAt, cancellationToken: cancellationToken)
-                           .WithCancellation(cancellationToken))
+        List<MinimalRepository>? allRepositories = null;
+        OwnerRepositoryPages pages = await GetOwnerPages(owner, startAt, endAt, 100, cancellationToken).NoSync();
+        while (await pages.ReadNext(cancellationToken).NoSync() is { } page)
         {
-            allRepositories.Add(repository);
+            if (allRepositories is null)
+                allRepositories = page;
+            else
+                allRepositories.AddRange(page);
         }
 
-        _logger.LogInformation("Fetched {Count} repositories for {Owner}", allRepositories.Count, owner);
+        allRepositories ??= [];
+        GitHubRepositoriesLog.Listed(_logger, allRepositories.Count, owner, null);
         return allRepositories;
     }
 
     public async IAsyncEnumerable<MinimalRepository> GetAllForOwnerIncrementally(string owner, DateTimeOffset? startAt = null, DateTimeOffset? endAt = null,
         int pageSize = 100, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        OwnerRepositoryPages pages = await GetOwnerPages(owner, startAt, endAt, pageSize, cancellationToken).NoSync();
+        while (await pages.ReadNext(cancellationToken).NoSync() is { } page)
+        {
+            foreach (MinimalRepository repository in page)
+                yield return repository;
+        }
+    }
+
+    private async ValueTask<OwnerRepositoryPages> GetOwnerPages(string owner, DateTimeOffset? startAt, DateTimeOffset? endAt,
+        int pageSize, CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
 
         if (pageSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(pageSize), pageSize, "Page size must be greater than 0.");
 
-        _logger.LogInformation("Getting repositories incrementally for owner: {Owner}, Start: {Start}, End: {End}", owner, startAt, endAt);
+        GitHubRepositoriesLog.ListIncremental(_logger, owner, startAt, endAt, null);
 
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
 
-        var page = 1;
-        bool useDateFilter = startAt != null || endAt != null;
-
-        var done = false;
-        var endpoint = client.Users[owner].Repos;
-
-        while (!cancellationToken.IsCancellationRequested && !done)
-        {
-            int localPage = page;
-
-            List<MinimalRepository>? repositories = await endpoint.GetAsync(requestConfiguration =>
-                                                                {
-                                                                    requestConfiguration.QueryParameters.Page = localPage;
-                                                                    requestConfiguration.QueryParameters.PerPage = pageSize;
-
-                                                                    if (useDateFilter)
-                                                                    {
-                                                                        requestConfiguration.QueryParameters.Sort = ReposListForUserSortParameter.Created;
-                                                                        requestConfiguration.QueryParameters.Direction = ReposListForUserDirectionParameter.Desc;
-                                                                    }
-                                                                }, cancellationToken)
-                                                                .NoSync();
-
-            if (repositories == null || repositories.Count == 0)
-                break;
-
-            foreach (MinimalRepository r in repositories)
-            {
-                if (startAt != null && r.CreatedAt < startAt)
-                {
-                    if (useDateFilter)
-                    {
-                        done = true;
-                        break;
-                    }
-
-                    continue;
-                }
-
-                if (endAt != null && r.CreatedAt > endAt)
-                {
-                    if (!useDateFilter)
-                    {
-                        done = true;
-                        break;
-                    }
-
-                    continue;
-                }
-
-                yield return r;
-            }
-
-            if (repositories.Count < pageSize)
-                break;
-
-            if (useDateFilter && startAt != null && repositories[^1].CreatedAt < startAt)
-                break;
-
-            page++;
-        }
+        return new OwnerRepositoryPages(client.Users[owner].Repos, startAt, endAt, pageSize);
     }
 
     public async ValueTask ReplaceTopics(string owner, string name, List<string> topics, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Replacing topics for repository: {Owner}/{Name}", owner, name);
+        GitHubRepositoriesLog.ReplaceTopics(_logger, owner, name, null);
 
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
@@ -238,11 +192,11 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
         if (!await DoesExist(owner, name, cancellationToken)
                 .NoSync())
         {
-            _logger.LogInformation("Repository does not exist: {Owner}/{Name}", owner, name);
+            GitHubRepositoriesLog.Missing(_logger, owner, name, null);
             return;
         }
 
-        _logger.LogInformation("Deleting repository: {Owner}/{Name}", owner, name);
+        GitHubRepositoriesLog.Delete(_logger, owner, name, null);
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
         await client.Repos[owner][name]
@@ -256,13 +210,13 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
             .NoSync();
         bool exists = result != null;
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Checked existence of {Owner}/{Name}: {Exists}", owner, name, exists);
+            GitHubRepositoriesLog.Exists(_logger, owner, name, exists, null);
         return exists;
     }
 
     public async ValueTask ToggleAutoMerge(string owner, string name, bool enable, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Toggling auto-merge for {Owner}/{Name}: {Enabled}", owner, name, enable);
+        GitHubRepositoriesLog.ToggleAutoMerge(_logger, owner, name, enable, null);
 
         GitHubOpenApiClient client = await _gitHubClientUtil.Get(cancellationToken)
                                                             .NoSync();
@@ -278,7 +232,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
 
     public async ValueTask ToggleSponsorships(string owner, string name, bool enable, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Toggling sponsorships for {Owner}/{Name}: {Enabled}", owner, name, enable);
+        GitHubRepositoriesLog.ToggleSponsorships(_logger, owner, name, enable, null);
 
         FullRepository? repository = await GetByName(owner, name, cancellationToken)
             .NoSync();
@@ -323,7 +277,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
     public async ValueTask ToggleAutoMergeOnAllRepos(string owner, bool enable, DateTimeOffset? startAt = null, DateTimeOffset? endAt = null,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Toggling auto-merge on all repositories for {Owner}. Enable: {Enable}", owner, enable);
+        GitHubRepositoriesLog.ToggleAll(_logger, owner, enable, null);
 
         IReadOnlyList<MinimalRepository> repositories = await GetAllForOwner(owner, startAt, endAt, cancellationToken)
             .NoSync();
@@ -334,7 +288,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
             return;
         }
 
-        var failures = new List<Exception>();
+        List<Exception>? failures = null;
 
         foreach (MinimalRepository repo in repositories)
         {
@@ -349,11 +303,11 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to toggle auto-merge on: {Repo}", repo.Name);
-                failures.Add(ex);
+                (failures ??= []).Add(ex);
             }
         }
 
-        if (failures.Count > 0)
+        if (failures is not null)
             throw new AggregateException($"Failed to update auto-merge on {failures.Count} repository/repositories for {owner}.", failures);
     }
 
@@ -373,7 +327,7 @@ public sealed class GitHubRepositoriesUtil : IGitHubRepositoriesUtil
             if (!exists)
             {
                 if (_logger.IsEnabled(LogLevel.Information))
-                    _logger.LogInformation("Creating unique org repo: {Org}/{Name}", owner, candidate);
+                    GitHubRepositoriesLog.CreateUnique(_logger, owner, candidate, null);
                 await CreateForOrg(owner, candidate, description, isPrivate, allowAutoMerge, allowMergeCommit, allowRebaseMerge, allowSquashMerge, homepage,
                         hasWiki, hasDownloads, hasProjects, cancellationToken)
                     .NoSync();
